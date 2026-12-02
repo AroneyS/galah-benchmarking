@@ -16,19 +16,23 @@ REPEATS = list(range(1, 6))
 TMPDIR = "/scratch/microbiome/aroneys/tmp"
 
 # Genomes are sourced from https://doi.org/10.1038/s41592-025-02901-1
+# All genomes (samples, metadata table, GlobDB r232) are read from scratch
+# copies of the original directory layouts.
+SRA_DIR = "/scratch/microbiome/aroneys/non_sensitive/scratch/galah_io_test/sra_genomes/"
+GLOBDB_DIR = "/scratch/microbiome/aroneys/non_sensitive/scratch/galah_io_test/globdb_r232_genome_fasta"
+
 genomes = (
-    pl.read_csv("/work/microbiome/ibis/SRA_genomes/compiled/genome_metadata.tsv", separator="\t")
+    pl.read_csv(SRA_DIR + "compiled/genome_metadata.tsv", separator="\t")
     .filter(pl.col("completeness") - 5 * pl.col("contamination") >= 50)
     .select(
         genome = "name",
-        fasta = pl.concat_str(pl.lit("/work/microbiome/ibis/SRA_genomes/"), pl.col("genome_path")),
+        fasta = pl.concat_str(pl.lit(SRA_DIR), pl.col("genome_path")),
         hash = pl.struct("name", "genome_path").hash(),
         )
     .sort("hash")
 )
 
-# GlobDB r232 reference genomes
-GLOBDB_DIR = "/work/microbiome/db/globdb/232/globdb_r232_genome_fasta"
+# GlobDB r232 reference genomes (scratch copy)
 GLOBDB_CHUNK_DIRS = sorted(
     os.path.join(GLOBDB_DIR, d)
     for d in os.listdir(GLOBDB_DIR)
@@ -69,6 +73,7 @@ rule all:
         "skder_greedy/done/all_done",
         "pyani_ANIm/done/all_done",
         "drep_skani/done/all_done",
+        "gemsparcl/done/all_done",
         # ----------------------------------------------------------------------
         # Reference-based benchmarks: sample genomes clustered together with the
         # full GlobDB r232 reference set (~346k genomes).
@@ -77,6 +82,7 @@ rule all:
         "skder_greedy_globdb/done/all_done",
         # pyani_ANIm is skipped
         "drep_skani_globdb/done/all_done",
+        "gemsparcl_globdb/done/all_done",
         "galah_reference/done/all_done",
 
 rule compile_done:
@@ -85,6 +91,19 @@ rule compile_done:
     localrule: True
     output:
         touch("{tool}/done/all_done"),
+
+# Every genome list / link the tool rules need:
+#   snakemake --cores 4 prepare_inputs
+rule prepare_inputs:
+    input:
+        expand("genome_lists/genomes_{genome_count}_rep{repeat}.txt", genome_count=GENOME_COUNTS, repeat=REPEATS),
+        expand("genome_lists_gemsparcl/genomes_{genome_count}_rep{repeat}.tsv", genome_count=GENOME_COUNTS, repeat=REPEATS),
+        expand("genome_lists_with_reference/genomes_{genome_count}_rep{repeat}.txt", genome_count=GENOME_COUNTS, repeat=REPEATS),
+        expand("genome_lists_with_reference_gemsparcl/genomes_{genome_count}_rep{repeat}.tsv", genome_count=GENOME_COUNTS, repeat=REPEATS),
+        expand("genome_links/genomes_{genome_count}_rep{repeat}", genome_count=GENOME_COUNTS, repeat=REPEATS),
+    localrule: True
+    output:
+        touch("prepared_inputs"),
 
 rule list_genomes:
     output:
@@ -130,6 +149,18 @@ rule list_genomes_with_reference:
     localrule: True
     shell:
         "cat {input.sample} {input.reference} > {output} "
+
+# gemsparcl needs a tab-separated genome_id<TAB>path list ("rfile")
+rule list_genomes_gemsparcl:
+    input:
+        "{list_dir}/genomes_{genome_count}_rep{repeat}.txt",
+    output:
+        "{list_dir}_gemsparcl/genomes_{genome_count}_rep{repeat}.tsv",
+    wildcard_constraints:
+        list_dir = "genome_lists|genome_lists_with_reference",
+    localrule: True
+    shell:
+        "awk -v OFS='\\t' '{{n = $0; sub(/.*\\//, \"\", n); print n, $0}}' {input} > {output} "
 
 ###########################
 ### Dereplication tools ###
@@ -274,6 +305,31 @@ rule drep_skani:
         "--processors {threads} "
         "&> {log} "
 
+rule gemsparcl:
+    input:
+        "genome_lists_gemsparcl/genomes_{genome_count}_rep{repeat}.tsv",
+    output:
+        directory("gemsparcl/cluster_{genome_count}_rep{repeat}"),
+    threads: 32
+    resources:
+        mem_mb=get_mem_mb,
+        runtime = lambda wildcards, attempt: 48*60*attempt,
+    log:
+        "logs/gemsparcl/logs/cluster_{genome_count}_rep{repeat}.log"
+    benchmark:
+        "benchmarks/gemsparcl/cluster_{genome_count}_rep{repeat}.txt"
+    shell:
+        "mkdir -p {output} && "
+        "TMPDIR={TMPDIR} "
+        "pixi run -e gemsparcl "
+        "gemsparcl cluster "
+        "--input {input} "
+        "--threshold 0.95 "
+        # No aligned fraction option
+        "--output {output}/gemsparcl "
+        "--threads {threads} "
+        "&> {log} "
+
 #####################################
 ### Reference-based (GlobDB) runs ###
 #####################################
@@ -389,6 +445,32 @@ rule drep_skani_globdb:
         "--processors {threads} "
         "&> {log} "
 
+# --use-inverted-index is recommended by gemsparcl for >100k genomes
+rule gemsparcl_globdb:
+    input:
+        "genome_lists_with_reference_gemsparcl/genomes_{genome_count}_rep{repeat}.tsv",
+    output:
+        directory("gemsparcl_globdb/cluster_{genome_count}_rep{repeat}"),
+    threads: 32
+    resources:
+        mem_mb=get_mem_mb,
+        runtime = lambda wildcards, attempt: 3*60*attempt,
+    log:
+        "logs/gemsparcl_globdb/logs/cluster_{genome_count}_rep{repeat}.log"
+    benchmark:
+        "benchmarks/gemsparcl_globdb/cluster_{genome_count}_rep{repeat}.txt"
+    shell:
+        "mkdir -p {output} && "
+        "TMPDIR={TMPDIR} "
+        "pixi run -e gemsparcl "
+        "gemsparcl cluster "
+        "--input {input} "
+        "--threshold 0.95 "
+        "--use-inverted-index "
+        "--output {output}/gemsparcl "
+        "--threads {threads} "
+        "&> {log} "
+
 # galah's dedicated reference-clustering mode: sample genomes are clustered
 # only against the (pre-clustered) GlobDB reference set, rather than combining
 # everything into one all-vs-all run.
@@ -401,7 +483,7 @@ rule galah_reference:
     threads: 32
     resources:
         mem_mb=get_mem_mb,
-        runtime = lambda wildcards, attempt: 48*60*attempt,
+        runtime = lambda wildcards, attempt: 3*60*attempt,
     log:
         "logs/galah_reference/logs/cluster_{genome_count}_rep{repeat}.log"
     benchmark:

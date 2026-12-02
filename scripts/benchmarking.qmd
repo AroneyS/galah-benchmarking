@@ -24,7 +24,7 @@ dir.create(output_dir, recursive = TRUE)
 # Colour Brewer paired palette
 colour_brewer <- setNames(append(as.list(RColorBrewer::brewer.pal(12, "Paired")), c("#737373", "#FFFFFF", "#000000")), c("blue", "darkblue", "green", "darkgreen", "red", "darkred", "orange", "darkorange", "purple", "darkpurple", "yellow", "brown", "grey", "white", "black"))
 # Paul Tol's vibrant palette - colourblind friendly
-vibrant_colours <- c("#CC3311", "#0077BB", "#009988", "#EE3377", "#EE7733", "#33BBEE")
+vibrant_colours <- c("#CC3311", "#0077BB", "#009988", "#EE3377", "#EE7733", "#33BBEE", "#BBBBBB")
 # Paul Tol's muted palette - plus 3 extras
 muted_colours <- c("#882255", "#332288", "#DDCC77", "#117733", "#88CCEE", "#CC6677", "#44AA99", "#999933", "#AA4499", "#BBBBBB", "#EE7733", "#CC3311")
 # Paul Tol's bright palette - colourblind friendly
@@ -33,13 +33,26 @@ bright_colours <- c("#4477AA", "#EE6677", "#228833", "#CCBB44", "#66CCEE", "#AA3
 # galah_reference (galah's dedicated --reference-genomes mode) is treated as
 # its own tool rather than a ref=TRUE variant of "galah", since it's a
 # different run to galah_globdb (which just concatenates inputs).
-tool_levels <- c("galah", "galah_low_memory", "skder_greedy", "drep_skani", "pyani_ANIm", "galah_reference")
-tool_labels <- c("galah", "galah (low memory)", "skder (greedy)", "dRep (skani)", "pyani (ANIm)", "galah (reference)")
-tool_colours <- setNames(vibrant_colours[seq_len(length(tool_labels))], tool_labels)
+tool_levels <- c("galah", "galah_low_memory", "skder_greedy", "drep_skani", "pyani_ANIm", "galah_reference", "gemsparcl")
+tool_labels <- c("galah", "galah (low memory)", "skder (greedy)", "dRep (skani)", "pyani (ANIm)", "galah (reference)", "gemsparcl")
+# galah variants share one blue hue at three lightness steps; other tools use
+# distinct non-blue hues (Tol vibrant). Named so colours don't depend on order.
+tool_colours <- c(
+  "galah"              = "#004488",
+  "galah (low memory)" = "#6699CC",
+  "galah (reference)"  = "#88BBE0",
+  "skder (greedy)"     = "#009988",
+  "dRep (skani)"       = "#EE3377",
+  "pyani (ANIm)"       = "#EE7733",
+  "gemsparcl"          = "#BBBBBB"
+)[tool_labels]
+# fillable shapes: circle for most, triangle (low memory) and square (reference)
+tool_shapes <- setNames(rep(21, length(tool_labels)), tool_labels)
+tool_shapes[c("galah (low memory)", "galah (reference)")] <- c(24, 22)
 ```
 
 ```{r wrangling}
-genomes_metadata <- read_tsv("/work/microbiome/ibis/SRA_genomes/compiled/genome_metadata.tsv") %>%
+genomes_metadata <- read_tsv("/scratch/microbiome/aroneys/non_sensitive/scratch/galah_io_test/sra_genomes/compiled/genome_metadata.tsv") %>%
   filter(completeness - 5 * contamination >= 50)
 
 benchmarking_root <- here("results")
@@ -61,7 +74,15 @@ benchmarking <- list.files(here(benchmarking_root, "benchmarks"), recursive=TRUE
     data = map(value, ~ read_tsv(.x, col_types = cols(`h:m:s` = col_character())))
     ) %>%
   unnest(data) %>%
-  select(tool, ref, size, rep, s, cpu_time, max_rss, max_vms)
+  select(tool, ref, size, rep, s, cpu_time, max_rss, max_vms) %>%
+  # Sub-second runs (galah v0.6.2, <= 1000 genomes) can finish before the
+  # resource monitor's first sample: it then records only the wrapper
+  # (max_rss ~3 MB, cpu_time 0.00, mean_load 0). Wall time is valid, but CPU
+  # time and memory are not, so mask them. Affects 13 galah runs (n = 5/5 at
+  # 100, 5/5 at 500, 3/5 at 1000); no other tool is affected.
+  mutate(monitor_failed = max_rss < 10 & cpu_time == 0,
+         across(c(cpu_time, max_rss, max_vms), ~ if_else(monitor_failed, NA_real_, .x))) %>%
+  select(-monitor_failed)
 
 #-------------------------------------------------------------------------------
 # Cluster counts: derive the number of clusters formed by each tool's run from
@@ -91,6 +112,14 @@ count_skder_clusters <- function(path) {
   n
 }
 
+count_gemsparcl_clusters <- function(path, genomes = NULL) {
+  f <- file.path(path, "gemsparcl_clusters.csv")
+  if (!file.exists(f) || file.size(f) == 0) return(NA_integer_)
+  clusters <- read_csv(f, col_types = "cc", show_col_types = FALSE)
+  if (!is.null(genomes)) clusters <- filter(clusters, genome_id %in% genomes)
+  n_distinct(clusters$cluster)
+}
+
 count_pyani_clusters <- function(path) {
   f <- file.path(path, "classify", "ANIm_classify.tsv")
   if (!file.exists(f)) return(NA_integer_)
@@ -99,7 +128,7 @@ count_pyani_clusters <- function(path) {
   n
 }
 
-input_genomes <- read_tsv("/work/microbiome/ibis/SRA_genomes/compiled/genome_metadata.tsv") %>%
+input_genomes <- read_tsv("/scratch/microbiome/aroneys/non_sensitive/scratch/galah_io_test/sra_genomes/compiled/genome_metadata.tsv") %>%
   filter(completeness - 5 * contamination >= 50) %>%
   pull(name)
 
@@ -118,6 +147,7 @@ count_clusters <- function(ref, tool, path) {
   if (ref) {
     switch(tool,
       galah = , galah_low_memory = , galah_reference = count_galah_clusters_ref(path),
+      gemsparcl = count_gemsparcl_clusters(path, input_genomes),
       NA_integer_
     )
   } else {
@@ -126,6 +156,7 @@ count_clusters <- function(ref, tool, path) {
       drep_skani = count_drep_clusters(path),
       skder_greedy = count_skder_clusters(path),
       pyani_ANIm = count_pyani_clusters(path),
+      gemsparcl = count_gemsparcl_clusters(path),
       NA_integer_
     )
   }
@@ -375,6 +406,129 @@ ggsave(here(output_dir, "benchmarking_summary_figure.png"), bench_fig, dpi = 600
 ggsave(here(output_dir, "benchmarking_summary_figure.svg"), bench_fig, dpi = 600, width = 180, height = 180, units = "mm")
 ```
 
+```{r benchmarking-summary-figure-scales}
+#-------------------------------------------------------------------------------
+# Benchmarking summary figure with transformed y-axes (sqrt vs log10)
+# sqrt keeps a zero baseline so bars stay honest; log10 has none, so it is
+# drawn as points + error bars instead of bars.
+#-------------------------------------------------------------------------------
+# Rebuild a panel with a transformed y-axis; N/A labels sit at y = 0 on the
+# linear/sqrt scales but need a positive floor on log10.
+rescale_panel <- function(p, trans, na_df, floor_y) {
+  # Drop N/A labels (re-added below); on log10 also drop bars, since a bar
+  # has no meaningful baseline there, and show means as points instead.
+  drop <- map_lgl(p$layers, ~ inherits(.x$geom, "GeomText") ||
+                    (trans == "log10" && inherits(.x$geom, "GeomBar")))
+  p$layers <- p$layers[!drop]
+  if (trans == "log10") {
+    p <- p + geom_point(aes(shape = tool), size = 1.8, colour = "black") +
+      scale_shape_manual(values = tool_shapes, guide = "none")
+  }
+  na_layer <- na_annotation(na_df)
+  if (!is.null(na_layer)) {
+    na_layer$data <- mutate(na_df, y_na = if (trans == "log10") floor_y else 0)
+    na_layer$mapping <- aes(x = tool, y = y_na, label = "N/A")
+    p <- p + na_layer
+  }
+  if (trans == "log10") {
+    p + scale_y_log10(
+      limits = c(floor_y, NA), expand = expansion(mult = c(0, 0.1)),
+      labels = scales::label_number(drop0trailing = TRUE)
+    )
+  } else {
+    p + scale_y_continuous(
+      transform = scales::transform_sqrt(),
+      expand = expansion(mult = c(0, 0.1))
+    )
+  }
+}
+
+# Floors chosen below the smallest plotted mean for each metric
+floors <- c(time = 0.0005, cpu = 0.0005, mem = 0.005)
+
+make_bench_fig <- function(trans) {
+  panel_theme <- function(...) theme(legend.position = "none", strip.background = element_blank(),
+                                     plot.margin = margin(5, 5, 5, 25), ...)
+  plot_grid(
+    rescale_panel(p_bench_time, trans, bench_na, floors[["time"]]) +
+      theme_cowplot(font_size = 7) +
+      panel_theme(axis.text.x = element_blank(), axis.title.x = element_blank()),
+    rescale_panel(p_bench_cpu, trans, bench_na, floors[["cpu"]]) +
+      theme_cowplot(font_size = 7) +
+      panel_theme(axis.text.x = element_blank(), axis.title.x = element_blank(),
+                  strip.text = element_blank()),
+    rescale_panel(p_bench_mem, trans, bench_na, floors[["mem"]]) +
+      theme_cowplot(font_size = 7) +
+      panel_theme(axis.text.x = element_text(angle = 30, hjust = 1),
+                  strip.text = element_blank()),
+    ncol = 1, labels = c("a", "b", "c"), align = "v",
+    rel_heights = c(1.2, 1, 1.4)
+  )
+}
+
+for (trans in c("sqrt", "log10")) {
+  fig <- make_bench_fig(trans)
+  print(fig)
+  ggsave(here(output_dir, paste0("benchmarking_summary_figure_", trans, ".png")), fig, dpi = 600, width = 180, height = 180, units = "mm")
+  ggsave(here(output_dir, paste0("benchmarking_summary_figure_", trans, ".svg")), fig, dpi = 600, width = 180, height = 180, units = "mm")
+}
+```
+
+```{r benchmarking-summary-figure-lines}
+#-------------------------------------------------------------------------------
+# Benchmarking summary figure as scaling lines: size on x (log10), one line
+# per tool, so tools are traced across sizes rather than matched across facets.
+# Lines end where a tool did not finish (N/A).
+#-------------------------------------------------------------------------------
+bench_lines <- bench_summary %>%
+  filter(finished) %>%
+  mutate(size_n = as.numeric(as.character(size)))
+
+line_panel <- function(data, mean_col, se_col, scale_div, ylab) {
+  d <- data %>%
+    mutate(m = .data[[mean_col]] / scale_div, s = .data[[se_col]] / scale_div) %>%
+    filter(is.finite(m))
+  ggplot(d, aes(size_n, m, colour = tool, fill = tool, group = tool)) +
+    geom_line(linewidth = 0.5) +
+    # lower bar dropped (NA) where mean - SE <= 0, which is undefined on log10
+    geom_errorbar(aes(ymin = if_else(m - s > 0, m - s, NA_real_), ymax = m + s),
+                  width = 0.04, linewidth = 0.3) +
+    geom_point(aes(shape = tool), size = 1.6, colour = "black", stroke = 0.3) +
+    scale_x_log10(breaks = size_levels, labels = scales::label_number(scale_cut = scales::cut_short_scale()),
+                  expand = expansion(mult = 0.05)) +
+    scale_y_log10(labels = scales::label_number(drop0trailing = TRUE)) +
+    scale_colour_manual(values = tool_colours) +
+    scale_fill_manual(values = tool_colours) +
+    scale_shape_manual(values = tool_shapes) +
+    labs(x = "Number of genomes", y = ylab, colour = NULL, fill = NULL, shape = NULL) +
+    theme_cowplot(font_size = 7) +
+    theme(legend.position = "none")
+}
+
+p_l_time <- line_panel(bench_lines, "mean_s",   "se_s",   3600, "Wall-clock time (h)")
+p_l_cpu  <- line_panel(bench_lines, "mean_cpu", "se_cpu", 3600, "CPU time (h)")
+p_l_mem  <- line_panel(bench_lines, "mean_rss", "se_rss", 1024, "Peak memory (GB)")
+
+assemble_lines_fig <- function(p_time, p_cpu, p_mem) {
+  legend <- cowplot::get_plot_component(
+    p_time + guides(colour = guide_legend(nrow = 1), fill = guide_legend(nrow = 1), shape = guide_legend(nrow = 1)) +
+      theme(legend.position = "bottom", legend.justification = "center",
+            legend.key.width = unit(6, "mm"), legend.key.spacing.x = unit(5, "mm"),
+            legend.text = element_text(size = 7)),
+    "guide-box-bottom", return_all = FALSE
+  )
+  plot_grid(
+    plot_grid(p_time, p_cpu, p_mem, nrow = 1, labels = c("a", "b", "c"), align = "h"),
+    legend, ncol = 1, rel_heights = c(1, 0.12)
+  )
+}
+
+bench_fig_lines <- assemble_lines_fig(p_l_time, p_l_cpu, p_l_mem)
+bench_fig_lines
+ggsave(here(output_dir, "benchmarking_summary_figure_lines.png"), bench_fig_lines, dpi = 600, width = 180, height = 70, units = "mm")
+ggsave(here(output_dir, "benchmarking_summary_figure_lines.svg"), bench_fig_lines, dpi = 600, width = 180, height = 70, units = "mm")
+```
+
 ## Reference-based benchmarking (GlobDB)
 
 ```{r benchmarking-globdb}
@@ -520,6 +674,28 @@ bench_fig_globdb <- plot_grid(
 bench_fig_globdb
 ggsave(here(output_dir, "benchmarking_summary_figure_globdb.png"), bench_fig_globdb, dpi = 600, width = 180, height = 180, units = "mm")
 ggsave(here(output_dir, "benchmarking_summary_figure_globdb.svg"), bench_fig_globdb, dpi = 600, width = 180, height = 180, units = "mm")
+```
+
+```{r benchmarking-summary-figure-lines-globdb}
+#-------------------------------------------------------------------------------
+# Reference-based (GlobDB) scaling lines. x = query genomes added to the
+# 346,233-genome reference set.
+#-------------------------------------------------------------------------------
+bench_lines_globdb <- bench_summary_globdb %>%
+  filter(finished) %>%
+  mutate(size_n = as.numeric(as.character(size)))
+
+bench_fig_lines_globdb <- assemble_lines_fig(
+  line_panel(bench_lines_globdb, "mean_s",   "se_s",   3600, "Wall-clock time (h)") +
+    xlab("Query genomes (+346,233 ref)"),
+  line_panel(bench_lines_globdb, "mean_cpu", "se_cpu", 3600, "CPU time (h)") +
+    xlab("Query genomes (+346,233 ref)"),
+  line_panel(bench_lines_globdb, "mean_rss", "se_rss", 1024, "Peak memory (GB)") +
+    xlab("Query genomes (+346,233 ref)")
+)
+bench_fig_lines_globdb
+ggsave(here(output_dir, "benchmarking_summary_figure_lines_globdb.png"), bench_fig_lines_globdb, dpi = 600, width = 180, height = 70, units = "mm")
+ggsave(here(output_dir, "benchmarking_summary_figure_lines_globdb.svg"), bench_fig_lines_globdb, dpi = 600, width = 180, height = 70, units = "mm")
 ```
 
 ### Cluster counts

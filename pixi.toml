@@ -9,7 +9,7 @@ galah = ["galah"]
 drep = ["drep"]
 skder = ["skder"]
 pyani = ["pyani"]
-r = ["r"]
+gemsparcl = ["gemsparcl"]
 
 [feature.main.dependencies]
 python = ">=3.8"
@@ -24,7 +24,7 @@ polars = "*"
 xlsx2csv = "*"
 
 [feature.galah.dependencies]
-galah = ">=0.5.0"
+galah = "==0.6.2"
 
 [feature.drep.dependencies]
 drep = "*"
@@ -42,13 +42,9 @@ sourmash = "*"
 [feature.pyani.pypi-dependencies]
 pyani-plus = "*"
 
-[feature.r.dependencies]
-python = ">=3.6"
-radian = "*"
-r-base = "*"
-r-tidyverse = "*"
-r-here = "*"
-r-languageserver = "*"
-r-httpgd = "*"
-r-cowplot = "*"
-r-ggpubr = "*"
+[feature.gemsparcl.dependencies]
+python = ">=3.10"
+sketchlib = "*"
+
+[feature.gemsparcl.pypi-dependencies]
+gemsparcl = { git = "https://github.com/johannahelene/gemsparcl.git", rev = "078c47dbbc1a45f7ab2532666da13f4f2aaab6b8" }
